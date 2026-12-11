@@ -6,9 +6,9 @@ from urllib.parse import quote
 
 from sanitize import sanitize_markdown
 
-CHECK_ORDER = ["address-book", "spelling", "coverage", "advisory"]
+CHECK_ORDER = ["address-book", "spelling", "undecoded-events", "coverage", "advisory"]
 BLOCKING = {"coverage"}
-WARNING = {"address-book", "spelling"}
+WARNING = {"address-book", "spelling", "undecoded-events"}
 
 
 def _icon(name: str, result: str, has_findings: bool, advisory_has_issues: bool) -> str:
@@ -85,6 +85,31 @@ def _render_spelling_table(raw_detail: str, repo: str, head_sha: str) -> str:
     return "| File:Line | Word | Suggestion | Context |\n|---|---|---|---|\n" + "\n".join(rows)
 
 
+DELEGATECALL_NOTE = (
+    "Events emitted through delegatecall show the executor as emitter, so add the payload or implementation ABI instead."
+)
+
+
+def _render_undecoded_events_table(raw_detail: str) -> str:
+    rows = []
+    tail = []
+    for line in raw_detail.splitlines():
+        if line.startswith("error: "):
+            return sanitize_markdown(line, 200)
+        if re.fullmatch(r"\+\d+ more", line):
+            tail = ["", line]
+            continue
+        parts = line.split("|", 3)
+        if len(parts) != 4:
+            continue
+        emitter, topic0, topics, fix = parts
+        fix_cell = f"`{sanitize_markdown(fix, 120)}`" if fix else "—"
+        rows.append(f"| `{sanitize_markdown(emitter, 42)}` | `{sanitize_markdown(topic0, 66)}` | {sanitize_markdown(topics, 3)} | {fix_cell} |")
+    if not rows:
+        return "(no details captured)"
+    return "| Emitter | topic0 | Topics | Fix (aave-helpers-js) |\n|---|---|---|---|\n" + "\n".join(rows + tail)
+
+
 # Coverage rows are repo content: keep only file-name characters and the shapes coverage.awk writes.
 _LABEL_UNSAFE_RE = re.compile(r"[^A-Za-z0-9._-]")
 _RANGES_RE = re.compile(r"\d+(?:-\d+)?(?:,\d+(?:-\d+)?)*(?:,\+\d+ more)?")
@@ -157,6 +182,15 @@ def render(
             body_lines = _coverage_body(raw_detail, coverage_pct, coverage_min, coverage_tests, repo, head_sha)
             block = "\n".join(f"> 🔴 {line}" for line in body_lines)
             lines.append(f"> [!CAUTION]\n> **{name} failed**\n{block}")
+        elif name == "undecoded-events":
+            if raw_detail:
+                lines.append("")
+                lines.append(
+                    "> [!WARNING]\n> **undecoded-events: warnings**\n\n"
+                    + _render_undecoded_events_table(raw_detail)
+                    + "\n\n"
+                    + DELEGATECALL_NOTE
+                )
         elif name in ("address-book", "spelling"):
             table_fn = _render_address_book_table if name == "address-book" else _render_spelling_table
             if result != "success":

@@ -1,5 +1,5 @@
 name: proposal-checks
-# Blocking: coverage. Warnings: address-book, spelling. Advisory: forum-vs-diff and decimals check, never approval.
+# Blocking: coverage. Warnings: address-book, spelling, undecoded events. Advisory: forum-vs-diff and decimals check, never approval.
 on:
   workflow_call:
     inputs:
@@ -80,6 +80,7 @@ jobs:
       contents: read
     outputs:
       details: ${{ steps.measure.outputs.details }}
+      undecoded_details: ${{ steps.undecoded.outputs.details }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -175,6 +176,23 @@ jobs:
             echo "status=ok" >> "$GITHUB_OUTPUT"
           else
             echo "status=found" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Find undecoded events
+        id: undecoded
+        run: |
+          # Warning only, never fails. Only the CI-generated report is trusted (exactly one file, else skip); chain ids come from the address-book submodule when present.
+          dl="$RUNNER_TEMP/ci-diff-report"
+          if [ -d "$dl" ] && [ "$(find "$dl" -type f | wc -l)" -eq 1 ]; then
+            if rows=$(python3 "$GW/undecoded_events.py" "$(find "$dl" -type f)" lib/aave-helpers/lib/aave-address-book); then
+              total=$(printf '%s' "$rows" | grep -c . || true)
+              details=$(printf '%s' "$rows" | head -15)
+              [ "$total" -gt 15 ] && details="${details}"$'\n'"+$((total - 15)) more"
+              [ "$total" -gt 0 ] && echo "::warning::${total} event kind(s) the diff renderer could not decode (non-blocking); add their ABI with aave-helpers-js scripts/add-events.ts"
+            else
+              echo "::warning::undecoded-events check errored"
+              details="error: undecoded-events parser failed"
+            fi
+            echo "details=$(printf '%s' "$details" | base64 -w0)" >> "$GITHUB_OUTPUT"
           fi
       - name: Enforce
         env:
@@ -583,10 +601,12 @@ jobs:
           SCOPE_COUNT: ${{ needs.scope.outputs.count }}
           RESULT_ADDRESS_BOOK: ${{ needs.address-book.result }}
           RESULT_SPELLING: ${{ needs.spelling.result }}
+          RESULT_UNDECODED_EVENTS: ${{ needs.address-book.result }}
           RESULT_COVERAGE: ${{ needs.coverage.result }}
           RESULT_ADVISORY: ${{ needs.advisory.result }}
           DETAILS_ADDRESS_BOOK: ${{ needs.address-book.outputs.details }}
           DETAILS_SPELLING: ${{ needs.spelling.outputs.details }}
+          DETAILS_UNDECODED_EVENTS: ${{ needs.address-book.outputs.undecoded_details }}
           DETAILS_COVERAGE: ${{ needs.coverage.outputs.uncovered }}
           COVERAGE_TESTS: ${{ needs.coverage.outputs.tests }}
           COVERAGE_PCT: ${{ needs.coverage.outputs.pct }}
@@ -603,20 +623,21 @@ jobs:
             # details/uncovered are base64: multi-line GITHUB_OUTPUT delimiters failed matching on this runner.
             ab_d_plain=$(printf '%s' "$DETAILS_ADDRESS_BOOK" | base64 -d 2>/dev/null || true)
             sp_d_plain=$(printf '%s' "$DETAILS_SPELLING" | base64 -d 2>/dev/null || true)
+            ue_d_plain=$(printf '%s' "$DETAILS_UNDECODED_EVENTS" | base64 -d 2>/dev/null || true)
             cov_d_plain=$(printf '%s' "$DETAILS_COVERAGE" | base64 -d 2>/dev/null || true)
             upstream_line_plain=$(printf '%s' "$UPSTREAM_LINE" | base64 -d 2>/dev/null || true)
             jq -n \
               --arg ab "$RESULT_ADDRESS_BOOK" --arg sp "$RESULT_SPELLING" \
-              --arg cov "$RESULT_COVERAGE" --arg adv "$RESULT_ADVISORY" --arg adv_issues "$ADVISORY_HAS_ISSUES" \
-              --arg ab_d "$ab_d_plain" --arg sp_d "$sp_d_plain" --arg cov_d "$cov_d_plain" \
+              --arg ue "$RESULT_UNDECODED_EVENTS" --arg cov "$RESULT_COVERAGE" --arg adv "$RESULT_ADVISORY" --arg adv_issues "$ADVISORY_HAS_ISSUES" \
+              --arg ab_d "$ab_d_plain" --arg sp_d "$sp_d_plain" --arg ue_d "$ue_d_plain" --arg cov_d "$cov_d_plain" \
               --arg cov_pct "$COVERAGE_PCT" --arg cov_min "$COVERAGE_MIN" --arg cov_tests "$COVERAGE_TESTS" \
               --arg adv_url "$ADVISORY_URL" \
               --arg repo "$REPO_FULL" --arg head_sha "$HEAD_SHA" --arg upstream_line "$upstream_line_plain" \
               '{
-                results: {"address-book": $ab, spelling: $sp, coverage: $cov, advisory: $adv},
+                results: {"address-book": $ab, spelling: $sp, "undecoded-events": $ue, coverage: $cov, advisory: $adv},
                 advisory_has_issues: ($adv_issues == "1"),
                 repo: $repo, head_sha: $head_sha,
-                details: {"address-book": $ab_d, spelling: $sp_d, coverage: $cov_d},
+                details: {"address-book": $ab_d, spelling: $sp_d, "undecoded-events": $ue_d, coverage: $cov_d},
                 coverage_pct: $cov_pct, coverage_min: $cov_min, coverage_tests: $cov_tests,
                 advisory_url: $adv_url,
                 upstream_pr_line: $upstream_line

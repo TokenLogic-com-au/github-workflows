@@ -14,7 +14,7 @@ class RenderTests(unittest.TestCase):
     def test_all_pass_shows_all_checkmarks_no_tables(self):
         results = {k: "success" for k in rsc.CHECK_ORDER}
         out = rsc.render(results, {}, "100", "100", "https://x/pull/1#issuecomment-1", False, REPO, SHA)
-        self.assertEqual(out.count("✅"), 4)
+        self.assertEqual(out.count("✅"), 5)
         self.assertNotIn("❌", out)
         self.assertNotIn("[!CAUTION]", out)
 
@@ -86,6 +86,33 @@ class RenderTests(unittest.TestCase):
         self.assertEqual(out.count("Foo.sol:12"), 1)
         self.assertEqual(out.count("Bar.sol:34"), 1)
         self.assertEqual(out.count("\n| ["), 2)
+
+    def test_undecoded_events_render_warning_table_with_fix_and_delegatecall_note(self):
+        results = {k: "success" for k in rsc.CHECK_ORDER}
+        em, t0 = "0x" + "ab" * 20, "0x" + "cd" * 32
+        details = {"undecoded-events": f"{em}|{t0}|2|npx tsx scripts/add-events.ts 1 {em}\n{em}|{t0}|1|"}
+        out = rsc.render(results, details, "100", "100", "", False, REPO, SHA)
+        self.assertIn("\u26a0\ufe0f **undecoded-events**", out)
+        self.assertIn("undecoded-events: warnings", out)
+        self.assertIn(f"| `{em}` | `{t0}` | 2 | `npx tsx scripts/add-events.ts 1 {em}` |", out)
+        self.assertIn(f"| `{em}` | `{t0}` | 1 | \u2014 |", out)
+        self.assertIn("show the executor as emitter", out)
+
+    def test_undecoded_events_cap_marker_and_parser_error_render(self):
+        results = {k: "success" for k in rsc.CHECK_ORDER}
+        em, t0 = "0x" + "ab" * 20, "0x" + "cd" * 32
+        out = rsc.render(results, {"undecoded-events": f"{em}|{t0}|2|\n+7 more"}, "100", "100", "", False, REPO, SHA)
+        self.assertTrue(out.split("\n| `0x")[-1].endswith("\n\n+7 more\n\n" + rsc.DELEGATECALL_NOTE))
+        out = rsc.render(results, {"undecoded-events": "error: undecoded-events parser failed"}, "100", "100", "", False, REPO, SHA)
+        self.assertIn("\u26a0\ufe0f **undecoded-events**", out)
+        self.assertNotIn("\u2705 **undecoded-events**", out)
+        self.assertIn("error: undecoded-events parser failed", out)
+
+    def test_no_undecoded_events_shows_checkmark_and_no_section(self):
+        results = {k: "success" for k in rsc.CHECK_ORDER}
+        out = rsc.render(results, {}, "100", "100", "", False, REPO, SHA)
+        self.assertIn("\u2705 **undecoded-events**", out)
+        self.assertNotIn("undecoded-events: warnings", out)
 
     def test_spelling_findings_render_table_with_word_bold_and_context_as_warning(self):
         results = {k: "success" for k in rsc.CHECK_ORDER}
